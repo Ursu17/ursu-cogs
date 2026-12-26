@@ -1,19 +1,19 @@
 {
-    "author": [
-        "Ursu"
-    ],
-    "name": "LootReport",
-    "short": "AetherBD loot reports, history and statistics",
-    "description": "Automatically moderates a reports-only channel, displays fast English AetherBD summaries with icon-based drop pages, and stores history and statistics.",
-    "install_msg": "Load with [p]load lootreport, then use [p]lootreport channel #channel. For API access, configure the aetherbd service with api_key through Red's [p]set api in DM. See [p]help lootreport.",
-    "min_bot_version": "3.5.0",
-    "requirements": [],
-    "required_cogs": {},
-    "tags": [
-        "bdo",
-        "aetherbd",
-        "loot",
-        "statistics"
-    ],
-    "end_user_data_statement": "Stores Discord user IDs, source message IDs, declared game names, and normalized loot sessions per server, up to 500 sessions. Users can delete history with lootreport forget; supports Red user data deletion. API keys use Red shared token storage."
+  "author": [
+    "Ursu"
+  ],
+  "name": "LootReport",
+  "short": "AetherBD loot reports, history and statistics",
+  "description": "Automatically imports AetherBD JSON reports into the Anomaly website and publishes a summary with a report link. Discord sign-in is required on the website.",
+  "install_msg": "Install the website first. In a private DM configure [p]set api anomaly api_key,KEY then [p]load lootreport. Run [p]lr channel #channel and [p]lr settings outside the reports channel.",
+  "min_bot_version": "3.5.0",
+  "requirements": [],
+  "required_cogs": {},
+  "tags": [
+    "bdo",
+    "aetherbd",
+    "loot",
+    "statistics"
+  ],
+  "end_user_data_statement": "Stores full uploaded reports and uploader Discord IDs in MariaDB, with a durable local retry queue of up to 200 reports. Existing legacy sessions remain in Red Config. Website reports are visible to guild members and removable by administrators. Red personal-data export and deletion also include website records and pending uploads. API credentials use Red shared tokens."
 }
