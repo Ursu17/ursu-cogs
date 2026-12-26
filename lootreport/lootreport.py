@@ -15,22 +15,26 @@ from .models import (
     MAX_BYTES, MAX_SESSIONS, INFINITE_POTIONS, ReportError, aggregate,
     duration, money, normalize_api_session, normalize_report, parse_json, looks_like_report,
 )
-from .render import report_pages, safe
+from .render import report_pages, page_embeds, safe
+from .icons import ItemIcons
 
 log = logging.getLogger("red.ursu.lootreport")
 
 
 class ReportView(discord.ui.View):
-    def __init__(self, pages, author_id):
+    def __init__(self, pages, author_id, icons):
         super().__init__(timeout=180)
         self.pages = pages
         self.author_id = author_id
+        self.icons = icons
+        self.navigation_lock = asyncio.Lock()
         self.index = 0
         self.update_buttons()
 
     def update_buttons(self):
         self.previous.disabled = self.index == 0
         self.next_page.disabled = self.index == len(self.pages) - 1
+        self.page_number.label = f"{self.index + 1}/{len(self.pages)}"
 
     async def interaction_check(self, interaction):
         if interaction.user.id != self.author_id:
@@ -38,17 +42,33 @@ class ReportView(discord.ui.View):
             return False
         return True
 
-    @discord.ui.button(label="Înapoi", style=discord.ButtonStyle.secondary)
-    async def previous(self, interaction, button):
-        self.index = max(0, self.index - 1)
-        self.update_buttons()
-        await interaction.response.edit_message(embed=discord.Embed.from_dict(self.pages[self.index]), view=self)
+    async def navigate(self, interaction, step):
+        await interaction.response.defer()
+        async with self.navigation_lock:
+            self.index = max(0, min(len(self.pages) - 1, self.index + step))
+            page = self.pages[self.index]
+            rows = page.get("_items", [])
+            icons = self.icons.cached(rows)
+            if rows and len(icons) < len({r['id'] for r in rows}):
+                try:
+                    icons = await asyncio.wait_for(self.icons.resolve(rows), timeout=3)
+                except asyncio.TimeoutError:
+                    icons = self.icons.cached(rows)
+            self.update_buttons()
+            await interaction.edit_original_response(
+                embeds=[discord.Embed.from_dict(e) for e in page_embeds(page, icons)], view=self)
 
-    @discord.ui.button(label="Înainte", style=discord.ButtonStyle.primary)
+    @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary)
+    async def previous(self, interaction, button):
+        await self.navigate(interaction, -1)
+
+    @discord.ui.button(label="1/1", style=discord.ButtonStyle.secondary, disabled=True)
+    async def page_number(self, interaction, button):
+        pass
+
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.primary)
     async def next_page(self, interaction, button):
-        self.index = min(len(self.pages) - 1, self.index + 1)
-        self.update_buttons()
-        await interaction.response.edit_message(embed=discord.Embed.from_dict(self.pages[self.index]), view=self)
+        await self.navigate(interaction, 1)
 
 
 class LootReport(commands.Cog):
@@ -57,9 +77,10 @@ class LootReport(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.config = Config.get_conf(self, identifier=817204692617, force_registration=True)
-        self.config.register_guild(channel_id=None, enrich_prices=True, sessions=[])
+        self.config.register_guild(channel_id=None, sessions=[])
         self.http = None
         self.api = None
+        self.icons = None
         self.data_lock = asyncio.Lock()
         self.import_lock = asyncio.Lock()
         self.views = set()
@@ -67,10 +88,14 @@ class LootReport(commands.Cog):
     async def cog_load(self):
         self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20))
         self.api = AetherAPI(self.api_key, self.http)
+        self.icons = ItemIcons(self.http, self.api)
+        self.icons.start()
 
     async def cog_unload(self):
         for view in self.views:
             view.stop()
+        if self.icons:
+            await self.icons.close()
         if self.http:
             await self.http.close()
 
@@ -104,28 +129,9 @@ class LootReport(commands.Cog):
     async def send_report(self, destination, session, author_id):
         pages = report_pages(session)
         self.views = {view for view in self.views if not view.is_finished()}
-        view = ReportView(pages, author_id)
+        view = ReportView(pages, author_id, self.icons)
         self.views.add(view)
         await destination.send(embed=discord.Embed.from_dict(pages[0]), view=view, allowed_mentions=discord.AllowedMentions.none())
-
-    async def enrich(self, session, guild):
-        if not await self.config.guild(guild).enrich_prices() or not await self.api_key():
-            return None
-        checked = {}
-        for row in session["items"] + session["consumables"]:
-            if row["value"] is not None or row["id"] in INFINITE_POTIONS or row["enchant"] != 0:
-                continue
-            if row["id"] not in checked:
-                if len(checked) >= 15:
-                    return "Au fost căutate maximum 15 prețuri lipsă; restul rămân necunoscute."
-                try:
-                    checked[row["id"]] = await self.api.lowest_price(row["id"])
-                except (APIError, aiohttp.ClientError) as exc:
-                    return str(exc) if isinstance(exc, APIError) else "API indisponibil; prețurile lipsă rămân necunoscute."
-            price = checked[row["id"]]
-            if price is not None:
-                row.update(unit_price=price, value=price * row["count"], price="market_api_lowest")
-        return None
 
     async def store(self, session, guild, author, message_id):
         async with self.data_lock:
@@ -155,17 +161,13 @@ class LootReport(commands.Cog):
             session = normalize_report(parse_json(raw))
             stored = await self.config.guild(message.guild).sessions()
             if any(s["id"] == session["id"] for s in stored):
-                await self.delete_invalid(message)
                 return
             perms = message.channel.permissions_for(message.guild.me)
             if not (perms.send_messages and perms.embed_links):
                 log.warning("LootReport: missing Send Messages or Embed Links in report channel.")
                 return
-            await self.enrich(session, message.guild)
             if await self.store(session, message.guild, message.author, message.id):
                 await self.send_report(message.channel, session, message.author.id)
-            else:
-                await self.delete_invalid(message)
 
     async def delete_invalid(self, message):
         """Remove a rejected report silently; never post error/status replies."""
@@ -214,19 +216,21 @@ class LootReport(commands.Cog):
                     raise ReportError("Fișierul depășește 512 KiB.")
                 raw = await attachments[0].read()
                 if attachments[0].filename.lower().endswith(".txt") and not looks_like_report(raw):
-                    await self.delete_invalid(message)
                     return
             else:
                 raw = candidate
             await self.import_json(message, raw)
         except ReportError:
-            await self.delete_invalid(message)
+            pass
         except APIError:
             log.warning("LootReport: API request failed; no user reply was sent.")
         except discord.HTTPException:
             log.warning("LootReport: Discord rejected a file read or report response.")
         except Exception:
             log.exception("LootReport import failed")
+        finally:
+            # Every submitted report is removed, whether posted or rejected.
+            await self.delete_invalid(message)
 
     @commands.Cog.listener()
     async def on_message_edit(self, before, after):
@@ -247,24 +251,17 @@ class LootReport(commands.Cog):
         """Alege canalul în care botul citește rapoarte JSON."""
         perms = channel.permissions_for(ctx.guild.me)
         if not (perms.view_channel and perms.send_messages and perms.embed_links and perms.manage_messages):
-            await ctx.send("Am nevoie de View Channel, Send Messages, Embed Links și Manage Messages în acel canal.")
+            await ctx.send("I need View Channel, Send Messages, Embed Links and Manage Messages in that channel.")
             return
         await self.config.guild(ctx.guild).channel_id.set(channel.id)
-        await ctx.send(f"Rapoartele JSON vor fi importate din {channel.mention}. Se păstrează ultimele {MAX_SESSIONS} de sesiuni ale serverului.")
+        await ctx.send(f"Reports will be imported from {channel.mention}. The server retains its latest {MAX_SESSIONS} sessions.")
 
     @lootreport.command(name="disable")
     @commands.admin_or_permissions(manage_guild=True)
     async def disable(self, ctx):
         """Oprește importul automat, fără să șteargă istoricul."""
         await self.config.guild(ctx.guild).channel_id.set(None)
-        await ctx.send("Importul automat a fost oprit.")
-
-    @lootreport.command(name="prices")
-    @commands.admin_or_permissions(manage_guild=True)
-    async def prices(self, ctx, enabled: bool):
-        """Activează/dezactivează estimările API pentru prețurile lipsă din importurile noi."""
-        await self.config.guild(ctx.guild).enrich_prices.set(enabled)
-        await ctx.send("Estimările API pentru prețuri lipsă sunt " + ("activate." if enabled else "dezactivate."))
+        await ctx.send("Automatic imports have been disabled.")
 
     @lootreport.command(name="settings")
     @commands.admin_or_permissions(manage_guild=True)
@@ -272,10 +269,9 @@ class LootReport(commands.Cog):
         """Afișează canalul, starea API și numărul sesiunilor salvate."""
         data = await self.config.guild(ctx.guild).all()
         channel = ctx.guild.get_channel(data["channel_id"]) if data["channel_id"] else None
-        await ctx.send(f"Canal: {channel.mention if channel else 'dezactivat/inexistent'}\n"
-                       f"Cheie API: {'configurată' if await self.api_key() else 'lipsește'}\n"
-                       f"Estimări prețuri API: {'da' if data['enrich_prices'] else 'nu'}\n"
-                       f"Sesiuni: {len(data['sessions'])}/{MAX_SESSIONS}")
+        await ctx.send(f"Channel: {channel.mention if channel else 'disabled/missing'}\n"
+                       f"API key: {'configured' if await self.api_key() else 'missing'}\n"
+                       f"Sessions: {len(data['sessions'])}/{MAX_SESSIONS}")
 
     @lootreport.command(name="api")
     @commands.bot_has_permissions(embed_links=True)
@@ -284,18 +280,17 @@ class LootReport(commands.Cog):
         """Afișează ultima sesiune publicată de API: [p]lr api Ursu. Nu o salvează automat."""
         family = family.strip()
         if not 1 <= len(family) <= 64:
-            await ctx.send("Numele familiei trebuie să aibă între 1 și 64 de caractere.")
+            await ctx.send("The family name must contain 1 to 64 characters.")
             return
         try:
             async with ctx.typing():
                 raw = await self.api.latest(family)
                 session = normalize_api_session(raw, family)
                 await self.send_report(ctx, session, ctx.author.id)
-            await ctx.send("Previzualizare API; nu a fost adăugată în statistici. API-ul nu furnizează zona, personajul, prețurile sau consumabilele. Istoricul salvează exporturile JSON complete, pentru a evita dublarea acelorași sesiuni din două surse.")
         except (APIError, ReportError) as exc:
             await ctx.send(str(exc), allowed_mentions=discord.AllowedMentions.none())
         except aiohttp.ClientError:
-            await ctx.send("Nu mă pot conecta momentan la API-ul AetherBD.")
+            await ctx.send("Unable to connect to the AetherBD API right now.")
 
     @lootreport.command(name="history")
     async def history(self, ctx, member: discord.Member = None, page: int = 1):
@@ -305,13 +300,13 @@ class LootReport(commands.Cog):
         sessions.reverse()
         pages = max(1, (len(sessions) + 4) // 5)
         if page < 1 or page > pages:
-            await ctx.send(f"Pagina trebuie să fie între 1 și {pages}.")
+            await ctx.send(f"Page must be between 1 and {pages}.")
             return
         rows = sessions[(page - 1) * 5:page * 5]
         if not rows:
-            await ctx.send("Nu există sesiuni salvate pentru acest membru.")
+            await ctx.send("No saved sessions for this member.")
             return
-        lines = [f"**{safe(member.display_name)}** • pagina {page}/{pages}"]
+        lines = [f"**{safe(member.display_name)}** • page {page}/{pages}"]
         for s in rows:
             lines.append(f"`{s['id']}` · {safe(s['date'], 30)}\n{safe(s['zone'], 70)} · {duration(s['seconds'])}")
         await ctx.send("\n\n".join(lines), allowed_mentions=discord.AllowedMentions.none())
@@ -323,7 +318,7 @@ class LootReport(commands.Cog):
         sessions = await self.visible_sessions(ctx)
         session = next((s for s in sessions if s["id"] == report_id), None)
         if session is None:
-            await ctx.send("Raportul nu există în istoricul acestui server.")
+            await ctx.send("This report is not in this server history.")
             return
         await self.send_report(ctx, session, ctx.author.id)
 
@@ -337,16 +332,14 @@ class LootReport(commands.Cog):
     @lootreport.command(name="serverstats")
     async def serverstats(self, ctx):
         """Statistici agregate pentru sesiunile păstrate pe acest server."""
-        await self.send_stats(ctx, await self.visible_sessions(ctx), "Server (sesiuni accesibile)")
+        await self.send_stats(ctx, await self.visible_sessions(ctx), "Server (accessible sessions)")
 
     async def send_stats(self, ctx, sessions, title):
         t = aggregate(sessions)
         await ctx.send(f"**{title} — Loot Report**\n"
-                       f"Sesiuni păstrate: **{t['count']}** · timp total **{duration(t['seconds'])}**\n"
-                       f"Loot evaluat: **{money(t['gross'])}** · **{money(t['per_hour'])}/oră**\n"
-                       f"Sold după costurile cunoscute: **{money(t['net'])}** · **{money(t['net_per_hour'])}/oră**\n"
-                       f"Sesiuni cu evaluare incompletă: **{t['partial']}**. Fără taxe de piață; poțiunile infinite sunt excluse.\n"
-                       "Sursa: rapoarte importate de utilizatori, neverificate de API.",
+                       f"Sessions: **{t['count']}** · Total time: **{duration(t['seconds'])}**\n"
+                       f"Loot: **{money(t['gross'])}** · **{money(t['per_hour'])}/hour**\n"
+                       f"Profit: **{money(t['net'])}** · **{money(t['net_per_hour'])}/hour**",
                        allowed_mentions=discord.AllowedMentions.none())
 
     @lootreport.command(name="delete")
@@ -357,21 +350,21 @@ class LootReport(commands.Cog):
             async with self.config.guild(ctx.guild).sessions() as sessions:
                 target = next((s for s in sessions if s["id"] == report_id), None)
                 if target is None:
-                    result = "Raportul nu există."
+                    result = "Report not found."
                 elif target["user_id"] != ctx.author.id and not is_admin:
-                    result = "Poți șterge doar propriile sesiuni."
+                    result = "You can only delete your own sessions."
                 else:
                     sessions.remove(target)
-                    result = "Sesiunea a fost ștearsă din istoric. Mesajele deja publicate în Discord rămân în canal."
+                    result = "Session removed from history. Published report embeds remain in Discord."
         await ctx.send(result)
 
     @lootreport.command(name="forget")
     async def forget(self, ctx, confirm: bool = False):
         """Șterge propriul istoric pe acest server: [p]lr forget true."""
         if not confirm:
-            await ctx.send(f"Pentru ștergerea propriului istoric pe acest server: `{ctx.clean_prefix}lr forget true`.")
+            await ctx.send(f"To delete your own history on this server: `{ctx.clean_prefix}lr forget true`.")
             return
         async with self.data_lock:
             async with self.config.guild(ctx.guild).sessions() as sessions:
                 sessions[:] = [s for s in sessions if s["user_id"] != ctx.author.id]
-        await ctx.send("Istoricul tău de pe acest server a fost șters. Mesajele publicate în Discord nu sunt șterse.")
+        await ctx.send("Your history on this server has been deleted. Published embeds remain in Discord.")
