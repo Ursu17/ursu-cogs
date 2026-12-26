@@ -13,7 +13,7 @@ from redbot.core import Config, commands
 from .api import AetherAPI, APIError
 from .models import (
     MAX_BYTES, MAX_SESSIONS, INFINITE_POTIONS, ReportError, aggregate,
-    duration, money, normalize_api_session, normalize_report, parse_json,
+    duration, money, normalize_api_session, normalize_report, parse_json, looks_like_report,
 )
 from .render import report_pages, safe
 
@@ -34,7 +34,7 @@ class ReportView(discord.ui.View):
 
     async def interaction_check(self, interaction):
         if interaction.user.id != self.author_id:
-            await interaction.response.send_message("Folosește `lootreport show ID` pentru a naviga propria copie a raportului.", ephemeral=True)
+            await interaction.response.defer()
             return False
         return True
 
@@ -151,65 +151,89 @@ class LootReport(commands.Cog):
         return result
 
     async def import_json(self, message, raw):
-        if self.import_lock.locked():
-            await message.channel.send("Procesez deja un raport. Reîncearcă în câteva secunde.")
-            return
         async with self.import_lock:
             session = normalize_report(parse_json(raw))
             stored = await self.config.guild(message.guild).sessions()
             if any(s["id"] == session["id"] for s in stored):
-                await message.channel.send(f"Raportul este deja salvat: `{session['id']}`.")
+                await self.delete_invalid(message)
                 return
-            note = await self.enrich(session, message.guild)
+            perms = message.channel.permissions_for(message.guild.me)
+            if not (perms.send_messages and perms.embed_links):
+                log.warning("LootReport: missing Send Messages or Embed Links in report channel.")
+                return
+            await self.enrich(session, message.guild)
             if await self.store(session, message.guild, message.author, message.id):
                 await self.send_report(message.channel, session, message.author.id)
-                if note:
-                    await message.channel.send(note, allowed_mentions=discord.AllowedMentions.none())
             else:
-                await message.channel.send("Raportul este deja salvat.")
+                await self.delete_invalid(message)
+
+    async def delete_invalid(self, message):
+        """Remove a rejected report silently; never post error/status replies."""
+        try:
+            await message.delete()
+        except discord.NotFound:
+            pass
+        except discord.HTTPException:
+            log.warning("LootReport: could not delete rejected report; check Manage Messages.")
 
     @commands.Cog.listener()
     async def on_message(self, message):
-        if message.guild is None or message.author.bot or message.webhook_id:
+        if message.guild is None:
             return
         if await self.bot.cog_disabled_in_guild(self, message.guild):
             return
-        if not await self.bot.allowed_by_whitelist_blacklist(message.author):
-            return
         if message.channel.id != await self.config.guild(message.guild).channel_id():
             return
-        # Commands are handled once by the command dispatcher, never by this listener.
+        # Only this bot's report embeds are exempt from the reports-only rule.
+        if message.author.id == self.bot.user.id and not message.webhook_id and any(
+            embed.title == "AetherBD • Loot Report" for embed in message.embeds
+        ):
+            return
+        if message.author.bot or message.webhook_id:
+            await self.delete_invalid(message)
+            return
+        if not await self.bot.allowed_by_whitelist_blacklist(message.author):
+            await self.delete_invalid(message)
+            return
         context = await self.bot.get_context(message)
         if context.prefix is not None:
+            await self.delete_invalid(message)
             return
-        attachments = [a for a in message.attachments if a.filename.lower().endswith(".json")]
+        attachments = [a for a in message.attachments if a.filename.lower().endswith((".json", ".txt"))]
         candidate = message.content.lstrip()
-        looks_like_report = candidate.startswith(("{", "```")) and '"report"' in candidate and "AetherBD Loot Report" in candidate
-        if not attachments and not looks_like_report:
-            return
-        perms = message.channel.permissions_for(message.guild.me)
-        if not perms.send_messages:
+        if not attachments and not looks_like_report(candidate):
+            await self.delete_invalid(message)
             return
         try:
-            if not perms.embed_links:
-                await message.channel.send("Am nevoie de permisiunea Embed Links pentru rapoarte.")
-                return
+            if getattr(message, "stickers", None) or len(message.attachments) != len(attachments):
+                raise ReportError("Canalul acceptă doar rapoarte.")
             if len(attachments) > 1:
-                raise ReportError("Trimite un singur fișier .json per mesaj.")
+                raise ReportError("Trimite un singur fișier .json sau .txt per mesaj.")
             if attachments:
                 if attachments[0].size > MAX_BYTES:
                     raise ReportError("Fișierul depășește 512 KiB.")
                 raw = await attachments[0].read()
+                if attachments[0].filename.lower().endswith(".txt") and not looks_like_report(raw):
+                    await self.delete_invalid(message)
+                    return
             else:
                 raw = candidate
             await self.import_json(message, raw)
-        except (ReportError, APIError) as exc:
-            await message.channel.send(str(exc), allowed_mentions=discord.AllowedMentions.none())
+        except ReportError:
+            await self.delete_invalid(message)
+        except APIError:
+            log.warning("LootReport: API request failed; no user reply was sent.")
         except discord.HTTPException:
             log.warning("LootReport: Discord rejected a file read or report response.")
         except Exception:
             log.exception("LootReport import failed")
-            await message.channel.send("Importul nu a putut fi finalizat. Verifică istoricul înainte de a retrimite raportul.")
+
+    @commands.Cog.listener()
+    async def on_message_edit(self, before, after):
+        # Ignore embed-only updates; recheck edited text/files so valid posts
+        # cannot later be replaced with chat or unrelated attachments.
+        if before.content != after.content or before.attachments != after.attachments:
+            await self.on_message(after)
 
     @commands.group(name="lootreport", aliases=["lr"], invoke_without_command=True)
     @commands.guild_only()
@@ -222,8 +246,8 @@ class LootReport(commands.Cog):
     async def set_channel(self, ctx, channel: discord.TextChannel):
         """Alege canalul în care botul citește rapoarte JSON."""
         perms = channel.permissions_for(ctx.guild.me)
-        if not (perms.view_channel and perms.send_messages and perms.embed_links):
-            await ctx.send("Am nevoie de View Channel, Send Messages și Embed Links în acel canal.")
+        if not (perms.view_channel and perms.send_messages and perms.embed_links and perms.manage_messages):
+            await ctx.send("Am nevoie de View Channel, Send Messages, Embed Links și Manage Messages în acel canal.")
             return
         await self.config.guild(ctx.guild).channel_id.set(channel.id)
         await ctx.send(f"Rapoartele JSON vor fi importate din {channel.mention}. Se păstrează ultimele {MAX_SESSIONS} de sesiuni ale serverului.")
@@ -252,28 +276,6 @@ class LootReport(commands.Cog):
                        f"Cheie API: {'configurată' if await self.api_key() else 'lipsește'}\n"
                        f"Estimări prețuri API: {'da' if data['enrich_prices'] else 'nu'}\n"
                        f"Sesiuni: {len(data['sessions'])}/{MAX_SESSIONS}")
-
-    @lootreport.command(name="import")
-    @commands.bot_has_permissions(embed_links=True)
-    @commands.cooldown(1, 15, commands.BucketType.user)
-    async def manual_import(self, ctx, *, report: str = ""):
-        """Importă un JSON atașat sau text; doar în canalul de rapoarte configurat."""
-        if ctx.channel.id != await self.config.guild(ctx.guild).channel_id():
-            await ctx.send("Folosește canalul de rapoarte configurat de administratori.")
-            return
-        try:
-            if ctx.message.attachments:
-                if len(ctx.message.attachments) != 1:
-                    raise ReportError("Atașează un singur fișier JSON.")
-                attachment = ctx.message.attachments[0]
-                if attachment.size > MAX_BYTES:
-                    raise ReportError("Fișierul depășește 512 KiB.")
-                report = await attachment.read()
-            if not report:
-                raise ReportError("Atașează un fișier .json sau adaugă textul JSON după comandă.")
-            await self.import_json(ctx.message, report)
-        except (ReportError, APIError) as exc:
-            await ctx.send(str(exc), allowed_mentions=discord.AllowedMentions.none())
 
     @lootreport.command(name="api")
     @commands.bot_has_permissions(embed_links=True)
