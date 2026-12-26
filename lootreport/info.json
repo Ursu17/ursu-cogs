@@ -1,0 +1,12 @@
+{
+    "author": ["Ursu"],
+    "name": "LootReport",
+    "short": "AetherBD loot reports, history and statistics",
+    "description": "Imports AetherBD JSON reports from a configured channel, stores sessions, displays paginated embeds, and integrates with the AetherBD public API.",
+    "install_msg": "Load with [p]load lootreport, then use [p]lootreport channel #channel. For API access, configure the aetherbd service with api_key through Red's [p]set api in DM. See [p]help lootreport.",
+    "min_bot_version": "3.5.0",
+    "requirements": [],
+    "required_cogs": {},
+    "tags": ["bdo", "aetherbd", "loot", "statistics"],
+    "end_user_data_statement": "Stores Discord user IDs, source message IDs, declared game names, and normalized loot sessions per server, up to 500 sessions. Users can delete history with lootreport forget; supports Red user data deletion. API keys use Red shared token storage."
+}
