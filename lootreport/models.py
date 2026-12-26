@@ -62,6 +62,17 @@ def parse_json(raw):
         raise ReportError("JSON invalid. Atașează exportul complet ca fișier .json.") from exc
 
 
+def looks_like_report(raw):
+    """Recognize report-shaped text without treating ordinary .txt files as imports."""
+    if isinstance(raw, bytes):
+        try:
+            raw = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            return False
+    raw = raw.lstrip("\ufeff \t\r\n")
+    return raw.startswith(("{", "```")) and '"report"' in raw and "AetherBD Loot Report" in raw
+
+
 def items_from(raw, *, api=False):
     if not isinstance(raw, list) or len(raw) > MAX_ITEMS:
         raise ReportError(f"Lista de obiecte trebuie să conțină cel mult {MAX_ITEMS} intrări.")
@@ -133,6 +144,16 @@ def normalize_report(raw):
     if session["active_seconds"] > seconds or session["idle_seconds"] > seconds:
         raise ReportError("Timpul activ/inactiv nu poate depăși durata totală.")
     damage = obj(raw.get("damage", {}), "damage")
+    if any(not isinstance(raw.get(key), str) or not raw[key].strip() for key in ("zone", "zoneName")):
+        raise ReportError("Raport fără zonă validă.")
+    if raw.get("zoneId") is None:
+        raise ReportError("Raport fără identificator de zonă.")
+    number(raw["zoneId"], "zoneId", integer=True)
+    for key in ("combatDps", "timerDps"):
+        if number(damage.get(key), key, default=0) <= 0:
+            raise ReportError("Raport fără DPS pozitiv.")
+    if not any(row["count"] > 0 for row in session["items"]):
+        raise ReportError("Raport fără loot.")
     drops = obj(raw.get("dropRate", {}), "dropRate")
     agris = obj(raw.get("agris", {}), "agris")
     session["damage"] = {key: number(damage.get(key), key, default=0) for key in ("total", "combatDps", "timerDps")}
