@@ -118,3 +118,11 @@ class AetherAPI:
             if isinstance(price, (int, float)) and not isinstance(price, bool) and 0 < price <= 10**20 and math.isfinite(price):
                 prices.append(price)
         return min(prices) if prices else None
+
+    async def item_icon(self, item_id):
+        body = await self.get("/market", params={"search": str(item_id), "pageSize": 100}, ttl=3600)
+        if isinstance(body["data"], list):
+            for row in body["data"]:
+                if isinstance(row, dict) and row.get("id") == item_id:
+                    return row.get("icon")
+        return None
