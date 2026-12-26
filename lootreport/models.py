@@ -90,6 +90,8 @@ def items_from(raw, *, api=False):
             value = number(value, "value")
         elif unit is not None:
             value = unit * count
+        else:
+            value, unit = 0, 0
         result.append({
             "id": key, "name": label(row.get("name"), "item name", str(key)),
             "count": count,
@@ -179,7 +181,7 @@ def normalize_api_session(raw, family):
     return {
         "id": fingerprint(["api", family.casefold(), started, ended]),
         "source": "api", "family": label(family, "family"), "character": "—",
-        "class": "—", "date": ended, "zone": "Nefurnizată de API", "zone_name": "—",
+        "class": "—", "date": ended, "zone": "Not provided by API", "zone_name": "—",
         "seconds": seconds, "active_seconds": None, "idle_seconds": None,
         "kills": None, "deaths": None, "items": items_from(raw.get("items"), api=True),
         "consumables": [], "consumables_known": False,
