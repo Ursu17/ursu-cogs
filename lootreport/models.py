@@ -89,7 +89,7 @@ def items_from(raw, *, api=False):
         if value is not None:
             value = number(value, "value")
         elif unit is not None:
-            value = unit * count
+            value = number(unit * count, "item value")
         else:
             value, unit = 0, 0
         result.append({
