@@ -7,7 +7,9 @@
   "description": "Automatically imports AetherBD JSON reports into the Anomaly website and publishes a summary with a report link. Discord sign-in is required on the website.",
   "install_msg": "Install the website first. In a private DM configure [p]set api anomaly api_key,KEY then [p]load lootreport. Run [p]lr channel #channel and [p]lr settings outside the reports channel.",
   "min_bot_version": "3.5.0",
-  "requirements": [],
+  "requirements": [
+    "Pillow>=10.1.0"
+  ],
   "required_cogs": {},
   "tags": [
     "bdo",
