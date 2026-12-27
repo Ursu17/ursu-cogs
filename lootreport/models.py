@@ -106,6 +106,34 @@ def fingerprint(parts):
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode("utf-8")).hexdigest()[:20]
 
 
+# Explicitly recognized node aliases. Never fabricate a numeric AetherBD zone ID.
+CITY_ZONE_KEY = "city-of-the-dead"
+CITY_ZONE_NAME = "City of the Dead"
+CITY_ZONE_ALIASES = frozenset({"tremorin hill", "city of the dead", "city of death"})
+
+
+def resolve_zone(raw):
+    node = raw.get("zone")
+    name = raw.get("zoneName")
+    if not isinstance(node, str) or not node.strip():
+        raise ReportError("Raport fara zona valida.")
+    node = label(node, "zone")
+    if name is not None and not isinstance(name, str):
+        raise ReportError("zoneName: text invalid.")
+    name = label(name, "zoneName", "")
+    zone_id = raw.get("zoneId")
+    if zone_id is not None:
+        zone_id = number(zone_id, "zoneId", integer=True)
+    # Prefer the game's explicit name when present. Only fill missing information
+    # for a recognized alias, rather than accepting arbitrary unknown zones.
+    alias = name.casefold() if name else node.casefold()
+    if alias in CITY_ZONE_ALIASES:
+        return zone_id, CITY_ZONE_NAME, CITY_ZONE_KEY
+    if not name or zone_id is None:
+        raise ReportError("Raport fara identificator sau nume de zona recunoscut.")
+    return zone_id, name, str(zone_id)
+
+
 def normalize_report(raw):
     raw = obj(raw, "raport")
     if raw.get("report") != "AetherBD Loot Report":
@@ -146,11 +174,7 @@ def normalize_report(raw):
     if session["active_seconds"] > seconds or session["idle_seconds"] > seconds:
         raise ReportError("Timpul activ/inactiv nu poate depăși durata totală.")
     damage = obj(raw.get("damage", {}), "damage")
-    if any(not isinstance(raw.get(key), str) or not raw[key].strip() for key in ("zone", "zoneName")):
-        raise ReportError("Raport fără zonă validă.")
-    if raw.get("zoneId") is None:
-        raise ReportError("Raport fără identificator de zonă.")
-    number(raw["zoneId"], "zoneId", integer=True)
+    session["zone_id"], session["zone_name"], session["zone_key"] = resolve_zone(raw)
     for key in ("combatDps", "timerDps"):
         if number(damage.get(key), key, default=0) <= 0:
             raise ReportError("Raport fără DPS pozitiv.")
