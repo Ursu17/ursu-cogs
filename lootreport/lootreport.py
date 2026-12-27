@@ -12,7 +12,7 @@ import discord
 from redbot.core import Config, commands
 
 from .models import MAX_BYTES, ReportError, normalize_report, parse_json, looks_like_report
-from .render import report_pages
+from .report_card import render_report_png
 
 log = logging.getLogger("red.ursu.lootreport")
 GUILD_ID = 1284265811648970824
@@ -65,7 +65,9 @@ class LootReport(commands.Cog):
             raise SiteError('Invalid report URL returned by website.')
         view = discord.ui.View(timeout=None)
         view.add_item(discord.ui.Button(label="View full report", style=discord.ButtonStyle.link, url=url))
-        return await destination.send(embed=discord.Embed.from_dict(report_pages(session)[0]), view=view,
+        png = await asyncio.to_thread(render_report_png, session)
+        attachment = discord.File(io.BytesIO(png), filename=f"report-{session['id']}.png")
+        return await destination.send(file=attachment, view=view,
                                       allowed_mentions=discord.AllowedMentions.none())
 
     async def process_pending(self, guild):
@@ -76,7 +78,7 @@ class LootReport(commands.Cog):
             if channel is None:
                 continue
             perms = channel.permissions_for(guild.me)
-            if not (perms.send_messages and perms.embed_links):
+            if not (perms.send_messages and perms.attach_files):
                 continue
             session = normalize_report(entry['report'])
             result = await self.site_request('POST', '/api/reports', payload={
@@ -156,11 +158,12 @@ class LootReport(commands.Cog):
             return
         if message.channel.id != await self.config.guild(message.guild).channel_id():
             return
-        # Only this bot's report embeds are exempt from the reports-only rule.
-        if message.author.id == self.bot.user.id and not message.webhook_id and any(
-            embed.title == "AetherBD • Loot Report" for embed in message.embeds
-        ):
-            return
+        # Preserve our PNG reports and legacy embeds; other bots remain forbidden.
+        if message.author.id == self.bot.user.id and not message.webhook_id:
+            if any(re.fullmatch(r"report-[a-f0-9]{20}\.png", a.filename) for a in message.attachments):
+                return
+            if any(embed.title == "AetherBD • Loot Report" for embed in message.embeds):
+                return
         if message.author.bot or message.webhook_id:
             await self.delete_invalid(message)
             return
@@ -233,8 +236,8 @@ class LootReport(commands.Cog):
             await ctx.send("This website is configured for a different Discord server.")
             return
         perms = channel.permissions_for(ctx.guild.me)
-        if not (perms.view_channel and perms.send_messages and perms.embed_links and perms.manage_messages):
-            await ctx.send("I need View Channel, Send Messages, Embed Links and Manage Messages.")
+        if not (perms.view_channel and perms.send_messages and perms.attach_files and perms.manage_messages):
+            await ctx.send("I need View Channel, Send Messages, Attach Files and Manage Messages.")
             return
         await self.config.guild(ctx.guild).channel_id.set(channel.id)
         await ctx.send(f"Reports channel: {channel.mention}")
