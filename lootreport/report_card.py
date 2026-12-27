@@ -30,45 +30,63 @@ def card_content(session):
 
 def _font(size, bold=False):
     from PIL import ImageFont
-    name = 'DejaVuSans-Bold.ttf' if bold else 'DejaVuSans.ttf'
-    try:
-        return ImageFont.truetype(name, size)
-    except OSError:
-        # Pillow 10.1+ includes a scalable built-in font, including on minimal VPSes.
-        return ImageFont.load_default(size=size)
+    from pathlib import Path
+    name = 'Montserrat-Bold.otf' if bold else 'Montserrat-Regular.otf'
+    return ImageFont.truetype(str(Path(__file__).parent / 'fonts' / name), size)
 
 
 def render_report_png(session):
+    """Square Canva-style card. Coordinates refer to visible text bounds."""
     from PIL import Image, ImageDraw
-    content = card_content(session)
-    image = Image.new('RGB', (1200, 660), '#11151d')
+    image = Image.new('RGB', (1024, 1024), '#111219')
     draw = ImageDraw.Draw(image)
-    draw.rounded_rectangle((12, 12, 1187, 647), radius=24, fill='#1c222d', outline='#333d4d', width=2)
-    draw.rounded_rectangle((12, 32, 19, 627), radius=3, fill='#e7b45a')
+    white, blue, muted, faint = '#ffffff', '#90d3fa', '#afb2bd', '#747882'
 
-    def text(value, x, y, width, size, color='#f4f6fb', bold=False):
+    def text(value, x, y, width, size, color=white, bold=False, spacing=0, right=False):
         value = ' '.join(str(value).split())
+        def measure(value, font):
+            return draw.textlength(value, font=font) + max(0, len(value)-1)*spacing
         font = _font(size, bold)
-        while draw.textlength(value, font=font) > width and size > 22:
+        while measure(value, font) > width and size > 12:
             size -= 1
             font = _font(size, bold)
-        if draw.textlength(value, font=font) > width:
-            while value and draw.textlength(value + '…', font=font) > width:
+        if measure(value, font) > width:
+            while value and measure(value + '\u2026', font) > width:
                 value = value[:-1]
-            value += '…'
-        draw.text((x, y), value, font=font, fill=color)
+            value += '\u2026'
+        if right:
+            x += width-measure(value, font)
+        top = draw.textbbox((0, 0), value, font=font)[1]
+        if not spacing:
+            draw.text((x, y-top), value, font=font, fill=color)
+        else:
+            for char in value:
+                draw.text((x, y-top), char, font=font, fill=color)
+                x += draw.textlength(char, font=font)+spacing
 
-    text(content['title'], 58, 48, 1084, 44, bold=True)
-    text(content['identity'], 58, 124, 1084, 30, bold=True)
-    text(content['date'], 58, 173, 1084, 25, '#a9b6ca')
-    draw.line((58, 231, 1142, 231), fill='#333d4d', width=2)
-    positions = [(58, 274, 350), (448, 274, 350), (838, 274, 304),
-                 (58, 422, 350), (448, 422, 694)]
-    for (label, value), (x, y, width) in zip(content['fields'], positions):
-        text(label, x, y, width, 25, '#a9b6ca')
-        text(value, x, y + 46, width, 39, bold=True)
-    draw.line((58, 559, 1142, 559), fill='#333d4d', width=2)
-    text(content['footer'], 58, 590, 1084, 22, '#a9b6ca')
+    amounts = totals(session)
+    text('LOOT REPORT', 76, 80, 350, 21, blue, True, 2)
+    text(session['id'], 600, 80, 348, 17, faint, right=True)
+    text(session['zone_name'], 76, 138, 872, 80, bold=True)
+    identity = f"{session['family']}  \u2022  {session['character']} ({session['class']})"
+    text(identity, 76, 240, 872, 31, muted)
+    date = str(session['date']).replace(' ', '  \u00b7  ', 1)
+    text(date, 76, 282, 872, 23, faint)
+    draw.line((76, 343, 948, 343), fill='#2c2e38', width=2)
+    text('PROFIT PER HOUR  \u00b7  SILVER', 76, 382, 872, 20, blue, True, 2)
+    text(compact(amounts['net_per_hour']), 66, 463, 882, 212, blue, True)
+
+    def tile(label, value, box):
+        x, y, right, bottom = box
+        draw.rounded_rectangle(box, radius=25, fill='#1b1e28')
+        text(label, x+34, y+33, right-x-68, 17, muted, True, 1.3)
+        text(value, x+34, y+76, right-x-60, 47, white, True)
+
+    tile('TOTAL LOOT', compact(amounts['gross']), (76, 664, 356, 806))
+    tile('TIME', duration(session['seconds']), (372, 664, 652, 806))
+    tile('KILLS', f"{session['kills']:,}", (668, 664, 948, 806))
+    tile('COMBAT DPS', compact(session['damage']['combatDps']), (76, 830, 500, 967))
+    tile('TOTAL DPS', compact(session['damage']['timerDps']), (524, 830, 948, 967))
     output = BytesIO()
     image.save(output, format='PNG')
     return output.getvalue()
