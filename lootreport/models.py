@@ -111,6 +111,7 @@ def fingerprint(parts):
 # Explicitly recognized node aliases. Never fabricate a numeric AetherBD zone ID.
 CITY_ZONE_KEY = "city-of-the-dead"
 CITY_ZONE_NAME = "City of the Dead"
+ALIAS_ZONE_KEYS = frozenset({CITY_ZONE_KEY, "aphrodon-temple"})
 CITY_ZONE_ALIASES = frozenset({"tremorin hill", "city of the dead", "city of death"})
 
 
@@ -129,6 +130,8 @@ def resolve_zone(raw):
     # Prefer the game's explicit name when present. Only fill missing information
     # for a recognized alias, rather than accepting arbitrary unknown zones.
     alias = name.casefold() if name else node.casefold()
+    if alias in {"ishtaria fields", "aphrodon temple"}:
+        return zone_id, "Aphrodon Temple", "aphrodon-temple"
     if alias in CITY_ZONE_ALIASES:
         return zone_id, CITY_ZONE_NAME, CITY_ZONE_KEY
     if not name or zone_id is None:
