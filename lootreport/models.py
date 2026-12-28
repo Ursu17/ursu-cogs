@@ -139,8 +139,8 @@ def normalize_report(raw):
     if raw.get("report") != "AetherBD Loot Report":
         raise ReportError("Acest JSON nu este un AetherBD Loot Report.")
     version = number(raw.get("version"), "version", integer=True)
-    if version != 7:
-        raise ReportError("Momentan este suportat formatul AetherBD Loot Report versiunea 7.")
+    if version < 1:
+        raise ReportError("Report version must be a positive integer.")
     if raw.get("running") is not False:
         raise ReportError("Oprește sesiunea în joc și exportă raportul final (running: false).")
     char = obj(raw.get("character"), "character")
