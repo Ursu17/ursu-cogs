@@ -98,6 +98,8 @@ def items_from(raw, *, api=False):
             # The public loot endpoint does not expose enhancement levels.
             "enchant": None if api else number(row.get("enchant", 0), "enchant", integer=True),
             "value": value, "unit_price": unit, "price": price,
+            "price_known": row.get("unitPrice") is not None or row.get("value") is not None,
+            "price_estimated": bool(row.get("priceEstimated")),
         })
     return result
 
@@ -136,6 +138,17 @@ def resolve_zone(raw):
 
 def normalize_report(raw):
     raw = obj(raw, "raport")
+    # Separate server enrichment preserves the original exported item fields.
+    if isinstance(raw.get('_marketPrices'), dict):
+        import copy
+        raw = copy.deepcopy(raw)
+        for section in ('loot', 'consumables'):
+            for row in raw.get(section, {}).get('items', []):
+                quote = raw['_marketPrices'].get(str(row.get('itemKey')))
+                if (isinstance(quote, dict) and row.get('enchant', 0) == 0
+                        and row.get('unitPrice') is None and row.get('value') is None):
+                    unit = number(quote.get('price'), 'market price')
+                    row.update(unitPrice=unit, value=unit * row['count'], priceEstimated=True)
     if raw.get("report") != "AetherBD Loot Report":
         raise ReportError("Acest JSON nu este un AetherBD Loot Report.")
     version = number(raw.get("version"), "version", integer=True)
@@ -214,20 +227,40 @@ def normalize_api_session(raw, family):
     }
 
 
+def included_consumable(row):
+    """Only explicitly requested categories; never infer spending from Silver."""
+    key = row.get('itemKey', row.get('id'))
+    if key in INFINITE_POTIONS or key == 1:
+        return False
+    name = str(row.get('name', '')).casefold()
+    if name.strip() == 'silver':
+        return False
+    categories = ('meal', 'food', 'stew', 'sandwich', 'soup', 'steak', 'gratin',
+                  'stir-fried', 'stir fried', 'roast', 'salad', 'bread', 'pie',
+                  'pasta', 'dumpling', 'pudding', 'omelet', 'kebab', 'couscous',
+                  'perfume', 'draught')
+    if any(word in name for word in categories):
+        return True
+    if "adventurer's luck" in name and ('[camp]' in name or '[scroll]' in name):
+        return True
+    # Generic "buff" is ambiguous: only explicitly furniture-labelled entries.
+    return 'blessing of mystic beast' in name and name.rstrip().endswith('all ap')
+
+
 def totals(session, excluded=INFINITE_POTIONS):
     loot = session["items"]
-    costs = [row for row in session["consumables"] if row["id"] not in excluded]
+    costs = [row for row in session["consumables"] if row["id"] not in excluded and included_consumable(row)]
     gross = sum(row["value"] for row in loot if row["value"] is not None)
     cost = sum(row["value"] for row in costs if row["value"] is not None)
-    unknown_loot = sum(row["value"] is None and row["count"] > 0 for row in loot)
-    unknown_cost = sum(row["value"] is None and row["count"] > 0 for row in costs)
+    unknown_loot = sum(not row.get("price_known", row["value"] is not None) and row["count"] > 0 for row in loot)
+    unknown_cost = sum(not row.get("price_known", row["value"] is not None) and row["count"] > 0 for row in costs)
     return {
         "gross": gross, "cost": cost, "net": gross - cost,
         "per_hour": gross * 3600 / session["seconds"],
         "net_per_hour": (gross - cost) * 3600 / session["seconds"],
         "unknown_loot": unknown_loot, "unknown_cost": unknown_cost,
         "partial": bool(unknown_loot or unknown_cost or not session["consumables_known"]),
-        "excluded": sum(row["value"] or 0 for row in session["consumables"] if row["id"] in excluded),
+        "excluded": sum(row["value"] or 0 for row in session["consumables"] if row["id"] in excluded or not included_consumable(row)),
     }
 
 
@@ -245,8 +278,8 @@ def aggregate(sessions):
 def money(value):
     for size, suffix in ((10**12, "T"), (10**9, "B"), (10**6, "M"), (10**3, "K")):
         if abs(value) >= size:
-            return f"{value / size:,.2f}{suffix}"
-    return f"{value:,.0f}"
+            return f"{value / size:,.1f}".rstrip("0").rstrip(".") + suffix
+    return f"{value:,.1f}".rstrip("0").rstrip(".")
 
 
 def duration(seconds):
