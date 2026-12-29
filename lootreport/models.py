@@ -115,6 +115,15 @@ ALIAS_ZONE_KEYS = frozenset({CITY_ZONE_KEY, "aphrodon-temple", "aetherion-castle
 CITY_ZONE_ALIASES = frozenset({"tremorin hill", "city of the dead", "city of death"})
 
 
+try:
+    from .zone_catalog import resolve, ZoneConflict
+except ImportError:
+    # Also supports standalone scripts and the website's top-level modules.
+    import runpy
+    from pathlib import Path
+    catalog = runpy.run_path(str(Path(__file__).with_name('zone_catalog.py')))
+    resolve, ZoneConflict = catalog['resolve'], catalog['ZoneConflict']
+
 def resolve_zone(raw):
     node = raw.get("zone")
     name = raw.get("zoneName")
@@ -127,18 +136,10 @@ def resolve_zone(raw):
     zone_id = raw.get("zoneId")
     if zone_id is not None:
         zone_id = number(zone_id, "zoneId", integer=True)
-    # Prefer the game's explicit name when present. Only fill missing information
-    # for a recognized alias, rather than accepting arbitrary unknown zones.
-    alias = name.casefold() if name else node.casefold()
-    if alias in {"azure battlefield", "aetherion castle"}:
-        return zone_id, "Aetherion Castle", "aetherion-castle"
-    if alias in {"ishtaria fields", "aphrodon temple"}:
-        return zone_id, "Aphrodon Temple", "aphrodon-temple"
-    if alias in CITY_ZONE_ALIASES:
-        return zone_id, CITY_ZONE_NAME, CITY_ZONE_KEY
-    if not name or zone_id is None:
-        raise ReportError("Raport fara identificator sau nume de zona recunoscut.")
-    return zone_id, name, str(zone_id)
+    try:
+        return resolve(raw, zone_id, name, node)
+    except ZoneConflict as exc:
+        raise ReportError(str(exc)) from exc
 
 
 def normalize_report(raw):
