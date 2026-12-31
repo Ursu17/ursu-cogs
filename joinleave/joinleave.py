@@ -79,7 +79,7 @@ class JoinLeave(commands.Cog):
         embed.add_field(name=text["members"], value=str(member.guild.member_count), inline=True)
         embed.add_field(name=text["created"], value=created_on)
         if days_since_creation < 7:
-            embed.add_field(name="⚠️ Cont nou!", value=text["new_details"].format(days=days_since_creation), inline=False)
+            embed.add_field(name=text["new"], value=text["new_details"].format(days=days_since_creation), inline=False)
         embed.set_footer(text=text["id"].format(id=member.id))
         await channel.send(embed=embed)
 
@@ -114,7 +114,7 @@ class JoinLeave(commands.Cog):
             timestamp=datetime.now(timezone.utc),
             color=discord.Color.red())
         embed.set_thumbnail(url=member.display_avatar.url)
-        embed.set_author(name=f"{member.name} a părăsit serverul de discord", icon_url=member.display_avatar.url)
+        embed.set_author(name=text["left"].format(name=member.name), icon_url=member.display_avatar.url)
         embed.add_field(name=text["members"], value=str(member.guild.member_count), inline=True)
         embed.add_field(name=text["created"], value=created_on)
         embed.add_field(name=text["roles"], value=roles_value, inline=False)
